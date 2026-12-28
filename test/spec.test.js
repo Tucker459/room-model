@@ -1,10 +1,11 @@
 /*
  * Spec tests for room.config.js — see SPEC.md for the requirement IDs.
- * Runs with the built-in Node test runner: `node --test test/`.
+ * Runs with the built-in Node test runner: `npm run test:spec`.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const G = require('../src/geometry');
+const P = require('../src/paint');
 const config = require('../room.config');
 
 const { ft } = G;
@@ -12,14 +13,21 @@ const TOL = 1 / 16 / 12; // one sixteenth of an inch, in feet
 const near = (a, b, msg) => assert.ok(Math.abs(a - b) <= TOL, `${msg}: expected ${G.fmtFt(b)}, got ${G.fmtFt(a)}`);
 const clone = (o) => JSON.parse(JSON.stringify(o));
 const byId = (id) => config.openings.find(o => o.id === id);
+// The optional bedroom arrangement: today's furniture out, the options in.
+const BEDROOM = ['bed', 'nightstand', 'dresser', 'sofa', 'tv-easel', 'rug', 'rack', 'board', 'shelves'];
+const bedroom = () => {
+  const cfg = clone(config);
+  for (const f of cfg.furniture) f.enabled = BEDROOM.includes(f.id);
+  return cfg;
+};
 const issuesMatching = (cfg, re) => G.validate(cfg).filter(i => re.test(i));
 // positions are snapped to the inch on every move, so compare them at that scale
 const sameLen = (a, b) => typeof a === 'number' && typeof b === 'number' ? Math.abs(a - b) < 1e-9 : a === b;
 
 // ---------- R-01 room envelope ----------
-test('R-01 room is 11\'-1" wide by 10\'-5" long with a positive ceiling height', () => {
-  near(config.room.width, ft(11, 1), 'width');
-  near(config.room.length, ft(10, 5), 'length');
+test('R-01 room is 10\'-5" closet-to-window by 11\'-1" door-to-TV-wall', () => {
+  near(config.room.width, ft(10, 5), 'width');
+  near(config.room.length, ft(11, 1), 'length');
   assert.ok(config.room.height >= ft(7, 6), 'ceiling height is at least 7\'-6"');
   assert.equal(config.units, 'feet');
 });
@@ -43,7 +51,7 @@ test('R-03 openings on the same wall never overlap', () => {
 });
 
 // ---------- R-04 door ----------
-test('R-04 exactly one entry door, on the back wall, hinged at the plan\'s left, swinging in', () => {
+test('R-04 exactly one entry door, on the back wall, hinged on the closet side, swinging in', () => {
   const doors = config.openings.filter(o => o.type === 'door');
   assert.equal(doors.length, 1);
   const [door] = doors;
@@ -75,12 +83,12 @@ test('R-04 door swing geometry is a quarter disc into the room', () => {
 });
 
 // ---------- R-05 closet ----------
-test('R-05 a bifold closet on the left wall with a 2 ft deep alcove that contains its opening', () => {
+test('R-05 a double-door closet on the left wall with a 2 ft deep alcove that contains its opening', () => {
   const closets = config.openings.filter(o => o.type === 'closet');
   assert.equal(closets.length, 1);
   const [c] = closets;
-  assert.equal(c.wall, 'left', 'on your left as you walk in');
-  assert.equal(c.door, 'bifold');
+  assert.equal(c.wall, 'left', 'on your right as you walk in');
+  assert.equal(c.door, 'double');
   near(c.depth, ft(2), 'closet depth');
   const afrom = c.alcoveFrom ?? c.from, aw = c.alcoveWidth ?? c.width;
   assert.ok(c.from >= afrom - G.EPS && c.from + c.width <= afrom + aw + G.EPS, 'opening inside alcove');
@@ -99,12 +107,12 @@ test('R-05 nothing stands within 2 ft of the closet opening', () => {
 });
 
 // ---------- R-06 windows ----------
-test('R-06 two windows on the right (exterior) wall with a 3 ft sill', () => {
+test('R-06 two windows on the right (exterior) wall with a low sill', () => {
   const wins = config.openings.filter(o => o.type === 'window');
   assert.equal(wins.length, 2);
   for (const w of wins) {
-    assert.equal(w.wall, 'right', 'on your right as you walk in');
-    near(w.sill, ft(3), `${w.id} sill`);
+    assert.equal(w.wall, 'right', 'on your left as you walk in');
+    near(w.sill, ft(2), `${w.id} sill`);
     assert.ok(w.width >= ft(2) && w.height >= ft(3), `${w.id} is a usable size`);
   }
   const [a, b] = wins.slice().sort((p, q) => p.from - q.from);
@@ -112,44 +120,30 @@ test('R-06 two windows on the right (exterior) wall with a 3 ft sill', () => {
   assert.ok(b.from - (a.from + a.width) <= ft(1), 'with no more than a 1 ft mullion between them');
 });
 
-test('R-06 nothing taller than the sill stands in front of a window', () => {
+test('R-06 nothing taller than 3 ft stands in front of a window', () => {
   assert.deepEqual(issuesMatching(config, /R-06/), []);
   const zone = G.windowZone(config.room, byId('window-1'));
   const at = { x: zone.x, z: zone.z, w: zone.w, d: zone.d };
   const bad = clone(config);
   bad.furniture.push({ id: 'bookcase', ...at, h: ft(6) });
-  assert.match(issuesMatching(bad, /R-06/).join('\n'), /bookcase .* rises above the sill of window-1/);
+  assert.match(issuesMatching(bad, /R-06/).join('\n'), /bookcase .* blocks window-1/);
   const ok = clone(config);
-  ok.furniture.push({ id: 'bench', ...at, h: ft(1, 6) });
-  assert.deepEqual(issuesMatching(ok, /R-06/), [], 'a low bench under the window is fine');
+  ok.furniture.push({ id: 'bench', ...at, h: ft(2, 5) });
+  assert.deepEqual(issuesMatching(ok, /R-06/), [], 'a desk may stand a little above the sill');
 });
 
 // ---------- R-07 / R-08 solids ----------
-test('R-07 the linen nook hangs off the door wall, clear of the swing, floor to ceiling', () => {
-  const nook = config.fixtures.find(f => f.id === 'linen');
-  assert.ok(nook, 'nook exists');
+test('R-07 the bump-out projects from the door wall, clear of the swing, floor to ceiling', () => {
+  const bump = config.fixtures.find(f => f.id === 'bump-out');
+  assert.ok(bump, 'bump-out exists');
   const door = byId('door');
-  assert.equal(nook.z, 0, 'against the back wall — the same wall as the door');
-  assert.ok(nook.x >= door.from + door.width, 'starts past the door opening');
-  assert.equal(G.doorSwingHits(G.doorSwing(config.room, door), G.itemRect(nook)), false,
-    'and clear of the door swing');
-  assert.ok(G.rectInside(G.itemRect(nook), G.roomRect(config.room)));
-  near(nook.h, config.room.height, 'runs floor to ceiling');
+  assert.equal(bump.z, 0, 'against the back wall, the same wall as the door');
+  assert.ok(bump.x >= door.from + door.width, 'starts past the door opening');
+  assert.equal(G.doorSwingHits(G.doorSwing(config.room, door), G.itemRect(bump)), false, 'clear of the door swing');
+  assert.ok(G.rectInside(G.itemRect(bump), G.roomRect(config.room)));
+  near(bump.h, config.room.height, 'runs floor to ceiling');
+  near(config.room.recess.from, bump.x + bump.w, 'the recess starts where the bump-out ends');
   assert.deepEqual(issuesMatching(config, /R-07/), []);
-});
-
-test('R-07 the door and the linen nook share one wall', () => {
-  const nook = config.fixtures.find(f => f.id === 'linen');
-  const door = byId('door');
-  const frame = G.wallFrame(config.room, door.wall);
-  // the nook's back face lies flat on the door's wall line
-  assert.ok(Math.abs(G.inwardDepth(config.room, door.wall, G.itemRect(nook)) - nook.d) < G.EPS,
-    'the nook is flush against the door wall and projects into the room');
-  // and it sits within that wall, past the door opening
-  const along = (x, z) => (x - frame.origin[0]) * frame.u[0] + (z - frame.origin[1]) * frame.u[1];
-  const a0 = along(nook.x, nook.z), a1 = a0 + nook.w;
-  assert.ok(a0 >= door.from + door.width - G.EPS, 'starts past the door leaf');
-  assert.ok(a1 <= frame.length + G.EPS, 'and stays on the wall');
 });
 
 test('R-07 solids outside the room are reported', () => {
@@ -160,16 +154,84 @@ test('R-07 solids outside the room are reported', () => {
 
 test('R-08 fixtures and furniture never overlap each other', () => {
   assert.deepEqual(issuesMatching(config, /R-08/), []);
-  const bad = clone(config);
+  const bad = bedroom();
   const bed = bad.furniture.find(f => f.id === 'bed');
   bad.furniture.push({ id: 'lamp', x: bed.x + 1, z: bed.z + 1, w: 1, d: 1, h: 1 });
   assert.match(issuesMatching(bad, /R-08/).join('\n'), /bed overlaps lamp/);
 });
 
+// ---------- R-14 recess ----------
+test('R-14 the recess is part of the room, and only within its own width', () => {
+  const { room } = config, r = room.recess;
+  assert.deepEqual(issuesMatching(config, /R-14/), []);
+  assert.ok(G.insideRoom(room, { x: r.from, z: -r.depth, w: 2, d: 2 }), 'a cabinet may stand back in it');
+  assert.equal(G.insideRoom(room, { x: r.from - 0.5, z: -r.depth, w: 2, d: 2 }), false, 'but not through the bump-out');
+  assert.equal(G.insideRoom(room, { x: r.from, z: -r.depth - 0.5, w: 2, d: 2 }), false, 'nor through its back wall');
+  assert.deepEqual(G.clampToRoom(room, 2, 1, r.from, -9), { x: r.from, z: -r.depth });
+  assert.deepEqual(G.clampToRoom(room, 2, 1, 1, -9), { x: 1, z: 0 }, 'elsewhere the back wall is at z = 0');
+
+  const long = clone(config);
+  long.room.recess.width = 9;
+  assert.match(issuesMatching(long, /R-14/).join('\n'), /runs past the end/);
+  const overDoor = clone(config);
+  overDoor.room.recess.from = 1;
+  assert.match(issuesMatching(overDoor, /R-14/).join('\n'), /door overlaps the recess/);
+});
+
+// ---------- paint ----------
+test('P-01 the plan is Iron Ore on the bump-out and nothing else', () => {
+  const pt = config.paint, hex = (id, scheme) => P.surfaceColor(pt, id, scheme).hex;
+  for (const id of ['bump', 'bump-sides']) {
+    assert.equal(hex(id, 'planned'), '#434341', `${id} is SW 7069 Iron Ore`);
+    assert.notEqual(hex(id, 'today'), '#434341');
+  }
+  for (const { id } of pt.surfaces.filter(x => !x.id.startsWith('bump')))
+    assert.equal(hex(id, 'planned'), hex(id, 'today'), `${id} does not change`);
+  assert.ok(Math.abs(P.lrv('#434341') - 6) < 0.5, 'reflectance agrees with the published LRV of 6');
+});
+
+test('P-02 the limewash texture averages out to the colour it represents', () => {
+  const field = P.brushField(128);
+  for (const hex of ['#434341', '#d2a88c', '#f0f0f0']) {
+    const px = P.limewashPixels(hex, field), sum = [0, 0, 0], n = px.length / 4;
+    let lo = 255, hi = 0;
+    for (let i = 0; i < n; i++) {
+      const lin = P.linearOf('#' + [0, 1, 2].map(c => px[i * 4 + c].toString(16).padStart(2, '0')).join(''));
+      lin.forEach((v, c) => { sum[c] += v / n; });
+      lo = Math.min(lo, px[i * 4]); hi = Math.max(hi, px[i * 4]);
+    }
+    const mean = P.hexOf(sum);
+    for (const i of [1, 3, 5])
+      assert.ok(Math.abs(parseInt(mean.slice(i, i + 2), 16) - parseInt(hex.slice(i, i + 2), 16)) <= 2, `${hex} averages to ${mean}`);
+    assert.ok(hi - lo > 8, 'and it is visibly cloudy, not flat');
+  }
+});
+
+test('P-03 "dries lighter" lightens new paint only', () => {
+  const pt = clone(config.paint);
+  pt.dryLighter = 0.1;
+  assert.ok(P.lrv(P.surfaceColor(pt, 'bump', 'planned').hex) > P.lrv('#434341'));
+  assert.equal(P.surfaceColor(pt, 'tv-wall', 'planned').hex, '#d2a88c', 'paint already on the wall is left alone');
+  assert.equal(P.driedLighter('#434341', 0), '#434341');
+  assert.equal(P.driedLighter('#434341', 5), P.driedLighter('#434341', P.MAX_DRY), 'capped');
+});
+
+test('P-04 saved paint round-trips and junk is ignored', () => {
+  const pt = clone(config.paint);
+  pt.planned['tv-wall'] = '#112233'; pt.limewash = false; pt.dryLighter = 0.2;
+  const back = clone(config.paint);
+  P.applyPaint(back, clone(P.paintOf(pt)));
+  assert.deepEqual(P.paintOf(back), P.paintOf(pt));
+  const junk = clone(config.paint);
+  P.applyPaint(junk, { planned: { bump: 'red;}', nowhere: '#000000' }, dryLighter: 'lots', limewash: 1 });
+  P.applyPaint(junk, null);
+  assert.deepEqual(junk, config.paint);
+});
+
 // ---------- R-12 wall-mounted furniture ----------
 test('R-12 every wall-mounted piece fits its wall, clears the openings and what stands below', () => {
-  const mounted = G.furnitureOfKind(config, 'wall');
-  assert.ok(mounted.length >= 4, 'mirror, bulletin board, clothes rack and shelves are modelled');
+  const mounted = config.furniture.filter(f => G.itemKind(f) === 'wall');
+  assert.ok(mounted.length >= 6, 'two frames, mirror, bulletin board, clothes rack and shelves are modelled');
   for (const f of mounted) {
     assert.ok(G.WALLS.includes(f.wall), `${f.id} names a real wall`);
     const len = G.wallFrame(config.room, f.wall).length;
@@ -177,6 +239,7 @@ test('R-12 every wall-mounted piece fits its wall, clears the openings and what 
     assert.ok(G.wallItemSpan(f).top <= config.room.height + G.EPS, `${f.id} is below the ceiling`);
   }
   assert.deepEqual(issuesMatching(config, /R-12/), []);
+  assert.deepEqual(issuesMatching(bedroom(), /R-12/), []);
 });
 
 test('R-12 a wall piece over a window, over a tall item, or above the ceiling is reported', () => {
@@ -191,23 +254,23 @@ test('R-12 a wall piece over a window, over a tall item, or above the ceiling is
   const sofaWall = sofa.x + sofa.w >= config.room.width - G.EPS ? 'right' : 'left';
   const fr = G.wallFrame(config.room, sofaWall);
   const along = (sofa.z - fr.origin[1]) * fr.u[1] + (sofa.x - fr.origin[0]) * fr.u[0];
-  const intoFurniture = clone(config);
+  const intoFurniture = bedroom();
   intoFurniture.furniture.push({ id: 'low-shelf', kind: 'wall', wall: sofaWall,
     from: along + 0.5, w: 1, d: 0.5, y: 0.5, h: 1 });
   assert.match(issuesMatching(intoFurniture, /R-12/).join('\n'), /low-shelf runs into sofa/);
 
   const tooHigh = clone(config);
-  tooHigh.furniture.find(f => f.id === 'mirror').y = config.room.height - 1;
+  Object.assign(tooHigh.furniture.find(f => f.id === 'mirror'), { enabled: true, y: config.room.height - 1 });
   assert.match(issuesMatching(tooHigh, /R-12/).join('\n'), /above the ceiling/);
 });
 
 test('R-12 wall pieces do not take part in the floor rules', () => {
   // somewhere in the layout a wall piece hangs over a floor piece — that is
   // the whole point of mounting things on walls, and no rule may complain
-  const pairs = [];
-  for (const w of G.furnitureOfKind(config, 'wall')) {
+  const cfg = bedroom(), pairs = [];
+  for (const w of G.furnitureOfKind(cfg, 'wall')) {
     const rect = G.wallItemRect(config.room, w);
-    for (const f of G.furnitureOfKind(config, 'floor')) {
+    for (const f of G.furnitureOfKind(cfg, 'floor')) {
       if (G.rectsOverlap(rect, G.itemRect(f))) pairs.push([w, f]);
     }
   }
@@ -215,26 +278,26 @@ test('R-12 wall pieces do not take part in the floor rules', () => {
   for (const [w, f] of pairs) {
     assert.ok(G.wallItemSpan(w).bottom >= f.h, `${w.id} clears ${f.id} (${G.fmtFt(w.y)} above a ${G.fmtFt(f.h)} piece)`);
   }
-  assert.deepEqual(issuesMatching(config, /R-08|R-12/), [], 'so neither rule fires');
+  assert.deepEqual(issuesMatching(cfg, /R-08|R-12/), [], 'so neither rule fires');
 });
 
 // ---------- R-13 rugs ----------
 test('R-13 the rug lies flat inside the room and nothing collides with it', () => {
-  const rugs = G.furnitureOfKind(config, 'rug');
+  const cfg = bedroom(), rugs = G.furnitureOfKind(cfg, 'rug');
   assert.equal(rugs.length, 1);
   const [rug] = rugs;
   assert.ok(G.rectInside(G.itemRect(rug), G.roomRect(config.room)), 'inside the room');
   assert.ok(rug.h <= G.RUG_MAX_THICKNESS, 'flat enough to walk over');
   assert.equal(G.rectsOverlap(G.itemRect(rug), G.itemRect(config.furniture.find(f => f.id === 'bed'))), true,
     'the bed stands on it');
-  assert.deepEqual(issuesMatching(config, /R-13|R-08/), [], 'which is not an overlap');
+  assert.deepEqual(issuesMatching(cfg, /R-13|R-08/), [], 'which is not an overlap');
 });
 
 test('R-13 a rug that is too thick or hangs outside the room is reported', () => {
-  const thick = clone(config);
+  const thick = bedroom();
   thick.furniture.find(f => f.id === 'rug').h = 1;
   assert.match(issuesMatching(thick, /R-13/).join('\n'), /must lie flat/);
-  const outside = clone(config);
+  const outside = bedroom();
   outside.furniture.find(f => f.id === 'rug').x = config.room.width - 1;
   assert.match(issuesMatching(outside, /R-13/).join('\n'), /extends outside the room/);
 });
@@ -245,17 +308,16 @@ test('the furniture catalogue offers every requested option and each one places 
   for (const id of want) assert.ok(config.furniture.some(f => f.id === id), `${id} is on offer`);
   // Two patches of floor, two options each: only one of a pair fits at a time.
   const SLOTS = [['sofa', 'vanity'], ['tv-easel', 'cabinet']];
-  const slotMates = (id) => (SLOTS.find(s => s.includes(id)) || []).filter(o => o !== id);
+  for (const base of [config, bedroom()]) assert.deepEqual(G.validate(base), [], 'both arrangements are valid');
   for (const id of want) {
-    const cfg = clone(config);
-    for (const mate of slotMates(id)) cfg.furniture.find(f => f.id === mate).enabled = false;
-    cfg.furniture.find(f => f.id === id).enabled = true;
-    assert.deepEqual(G.validate(cfg), [], `${id} keeps the layout valid`);
+    const cfg = clone(config);                 // each option on its own in the empty room
+    for (const f of cfg.furniture) f.enabled = f.id === id;
+    assert.deepEqual(G.validate(cfg), [], `${id} is valid where it starts`);
   }
   // and the pairs really are alternatives, not extras
   for (const [a, b] of SLOTS) {
     const cfg = clone(config);
-    for (const id of [a, b]) cfg.furniture.find(f => f.id === id).enabled = true;
+    for (const f of cfg.furniture) f.enabled = f.id === a || f.id === b;
     assert.match(G.validate(cfg).join('\n'), new RegExp(`R-08.*(${a}|${b})`),
       `${a} and ${b} share a slot, so both at once is a clash`);
   }
@@ -266,7 +328,7 @@ test('switched-off furniture is ignored by every rule', () => {
   cfg.furniture.push({ id: 'wardrobe', enabled: false, x: 0, z: 0, w: 4, d: 4, h: 7 });
   assert.deepEqual(G.validate(cfg), [], 'a disabled piece in the doorway changes nothing');
   cfg.furniture.find(f => f.id === 'wardrobe').enabled = true;
-  assert.ok(G.validate(cfg).length > 0, 'switching it on breaks the door swing and the nook');
+  assert.ok(G.validate(cfg).length > 0, 'switching it on breaks the door swing');
 });
 
 // ---------- R-09 .. R-11 exterior ----------
@@ -337,7 +399,7 @@ test('G-05 a quarter turn swaps the footprint about the piece\'s own centre', ()
 });
 
 test('moving a piece into the door swing or a window is reported, not prevented', () => {
-  const cfg = clone(config);
+  const cfg = bedroom();
   const sofa = cfg.furniture.find(f => f.id === 'sofa');
   const door = byId('door');
   const swing = G.doorSwing(config.room, door);
@@ -351,11 +413,11 @@ test('moving a piece into the door swing or a window is reported, not prevented'
   const bookcase = { id: 'bookcase', x: 0, z: 0, w: 1.5, d: 1.5, h: w.sill + 2 };
   tall.furniture.push(bookcase);
   G.placeFloorItem(tall.room, bookcase, zone.x, zone.z);   // dragged in front of the window
-  assert.match(G.validate(tall).join('\n'), /R-06.*bookcase .* rises above the sill of window-1/);
+  assert.match(G.validate(tall).join('\n'), /R-06.*bookcase .* blocks window-1/);
 
-  // the cabinet is exactly sill height, so it is allowed to live under a window
+  // the cabinet is 3 ft tall, so it is allowed to live under a window
   const cab = config.furniture.find(f => f.id === 'cabinet');
-  assert.ok(cab.h <= w.sill, `a ${G.fmtFt(cab.h)} cabinet clears a ${G.fmtFt(w.sill)} sill`);
+  assert.ok(cab.h <= G.WINDOW_FURNITURE_MAX);
 });
 
 test('G-05 a wall piece turns in the plane of its wall', () => {
@@ -437,9 +499,21 @@ test('G-06 applyLayout ignores what it cannot trust and reports what it will not
   const rug = cfg.furniture.find(f => f.id === 'rug');
   assert.ok(G.rectInside(G.itemRect(rug), G.roomRect(cfg.room)), 'the rug was pulled back inside the room');
 
-  for (const junk of [null, 'a string', {}, { version: 1 }, { version: 2, furniture: [] }]) {
+  for (const junk of [null, 'a string', {}, { version: 1 }, { version: 3, furniture: [] }]) {
     assert.throws(() => G.applyLayout(clone(config), junk), /not a saved layout|not supported/);
   }
+});
+
+test('G-06 a layout from before the rebuild keeps its pieces but not its room', () => {
+  const cfg = clone(config);
+  const applied = G.applyLayout(cfg, {
+    version: 1, room: { width: ft(11, 1), length: ft(10, 5), height: 8 },
+    furniture: [{ id: 'bed', enabled: true, x: 6, z: 3.75, w: 5, d: ft(6, 8), h: 2, facing: 'z-' }],
+  });
+  assert.deepEqual(applied, ['bed']);
+  assert.deepEqual(cfg.room, config.room, 'the corrected room stands');
+  assert.deepEqual(cfg.furniture.filter(G.isEnabled).map(f => f.id), ['bed'], 'pieces it never knew are off');
+  assert.ok(G.insideRoom(cfg.room, G.itemRect(cfg.furniture.find(f => f.id === 'bed'))), 'and the bed is pulled inside');
 });
 
 // ---------- geometry unit tests ----------

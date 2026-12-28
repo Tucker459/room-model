@@ -39,10 +39,11 @@ function serveRoot() {
 let PAGE = null;
 
 // `target` is the browser (fresh, isolated storage) or a context (shared storage).
-async function openPage(target, { width = 1400, height = 900, deviceScaleFactor = 1 } = {}) {
+async function openPage(target, { width = 1400, height = 900, deviceScaleFactor = 1, seed = null, on = null } = {}) {
   const page = target.newContext
     ? await target.newPage({ viewport: { width, height }, deviceScaleFactor })
     : await target.newPage();
+  if (seed) await page.addInitScript(seed);
   const errors = [];
   page.on('pageerror', e => errors.push('pageerror: ' + e.message));
   page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
@@ -54,9 +55,16 @@ async function openPage(target, { width = 1400, height = 900, deviceScaleFactor 
   });
   await page.goto(PAGE);
   await page.waitForFunction(() => window.__room && window.__room.roomGroup, null, { timeout: 30000 });
+  // `on`: start from exactly these pieces instead of the ones in the config
+  if (on) await page.evaluate(ids => {
+    for (const f of window.__room.config.furniture) f.enabled = ids.includes(f.id);
+    window.__room.buildRoom();
+  }, on);
   await page.waitForTimeout(300);
   return { page, errors };
 }
+
+const BEDROOM = ['bed', 'nightstand', 'dresser', 'sofa', 'tv-easel', 'rug', 'rack', 'board', 'shelves'];
 
 // counts of objects by userData.kind inside the room group
 const countKinds = (page) => page.evaluate(() => {
@@ -65,21 +73,32 @@ const countKinds = (page) => page.evaluate(() => {
   return counts;
 });
 
+/*
+ * SHARD=1/3 runs every third test, so `npm run test:render` can run three
+ * processes side by side. Without it everything runs here.
+ */
+const [SHARD, SHARDS] = (process.env.SHARD || '1/1').split('/').map(Number);
+
 test('render suite', { skip: chromium ? false : 'playwright is not installed' }, async (t) => {
   fs.mkdirSync(OUT, { recursive: true });
   const server = await serveRoot();
   PAGE = `http://127.0.0.1:${server.address().port}/index.html`;
-  const browser = await chromium.launch({ args: ['--use-gl=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+  // use Playwright's own Chromium, or a preinstalled one if that is missing
+  const own = chromium.executablePath(), spare = '/opt/pw-browsers/chromium';
+  const executablePath = process.env.CHROMIUM_PATH || (!fs.existsSync(own) && fs.existsSync(spare) ? spare : undefined);
+  const browser = await chromium.launch({ executablePath, args: ['--use-gl=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
   t.after(async () => { await browser.close(); server.close(); });
+  let nth = 0;
+  const check = (name, fn) => (nth++ % SHARDS === SHARD - 1 ? t.test(name, fn) : null);
 
-  await t.test('RN-01 page loads with no script errors and builds every modelled element', async () => {
+  await check('RN-01 page loads with no script errors and builds every modelled element', async () => {
     const { page, errors } = await openPage(browser);
     assert.deepEqual(errors, []);
     const kinds = await countKinds(page);
     assert.equal(kinds.door, 1);
     assert.equal(kinds.window, 2);
     assert.equal(kinds.closet, 1);
-    assert.equal(kinds.fixture, 1);
+    assert.equal(kinds.fixture, 2, 'bump-out and ledge');
     const want = await page.evaluate(() => {
       const { config } = window.__room, G = window.RoomGeometry;
       const on = config.furniture.filter(G.isEnabled);
@@ -108,7 +127,7 @@ test('render suite', { skip: chromium ? false : 'playwright is not installed' },
         return { id: f.id, parent: g.parent.name, x: p.x, z: p.z, cx, cz, wall: f.wall };
       });
     });
-    assert.ok(mounted.length >= 4, 'the wall-mounted options are built');
+    assert.ok(mounted.length >= 2, 'the wall-mounted pieces are built');
     for (const m of mounted) {
       assert.equal(m.parent, 'wall-' + m.wall, `${m.id} is parented to its wall group`);
       assert.ok(Math.abs(m.x - m.cx) < 0.01 && Math.abs(m.z - m.cz) < 0.01,
@@ -130,13 +149,13 @@ test('render suite', { skip: chromium ? false : 'playwright is not installed' },
         `${l.id} label is above its window (got ${l.x.toFixed(2)}, ${l.z.toFixed(2)}, want ${l.expectX.toFixed(2)}, ${l.expectZ.toFixed(2)})`);
     }
     const text = await page.locator('#room-dims').textContent();
-    assert.match(text, /11'-1" × 10'-5"/);
+    assert.match(text, /10'-5" × 11'-1"/);
     assert.equal(await page.locator('#issues').textContent(), 'All spec rules pass.');
     await page.screenshot({ path: path.join(OUT, 'default.png') });
     await page.close();
   });
 
-  await t.test('RN-02 the canvas fills its container on a 2x (HiDPI) display', async () => {
+  await check('RN-02 the canvas fills its container on a 2x (HiDPI) display', async () => {
     const { page } = await openPage(browser, { deviceScaleFactor: 2 });
     const m = await page.evaluate(() => {
       const v = document.getElementById('view').getBoundingClientRect();
@@ -152,7 +171,7 @@ test('render suite', { skip: chromium ? false : 'playwright is not installed' },
     await page.close();
   });
 
-  await t.test('RN-03 the room is centred in the default view and fully visible', async () => {
+  await check('RN-03 the room is centred in the default view and fully visible', async () => {
     const { page } = await openPage(browser);
     const r = await page.evaluate(() => {
       const { THREE, camera, config } = window.__room;
@@ -168,7 +187,7 @@ test('render suite', { skip: chromium ? false : 'playwright is not installed' },
     await page.close();
   });
 
-  await t.test('RN-04 walls between the camera and the room are hidden, the far walls shown', async () => {
+  await check('RN-04 walls between the camera and the room are hidden, the far walls shown', async () => {
     const { page } = await openPage(browser);
     const vis = await page.evaluate(() => {
       const { scene, camera } = window.__room;
@@ -195,7 +214,7 @@ test('render suite', { skip: chromium ? false : 'playwright is not installed' },
     await page.close();
   });
 
-  await t.test('RN-05 editing a room dimension rebuilds the model and re-runs the spec check', async () => {
+  await check('RN-05 editing a room dimension rebuilds the model and re-runs the spec check', async () => {
     const { page, errors } = await openPage(browser);
     await page.fill('#in-width', '9');
     await page.waitForTimeout(200);
@@ -211,21 +230,21 @@ test('render suite', { skip: chromium ? false : 'playwright is not installed' },
     await page.close();
   });
 
-  await t.test('RN-06 labels can be toggled', async () => {
+  await check('RN-06 labels can be toggled', async () => {
     const { page } = await openPage(browser);
     const visibleLabels = () => page.evaluate(() => {
       const v = []; window.__room.scene.traverse(o => { if (o.userData?.kind === 'label') v.push(o.visible); }); return v;
     });
-    assert.ok((await visibleLabels()).every(Boolean), 'labels start visible');
-    await page.uncheck('#chk-labels');
-    assert.ok((await visibleLabels()).every(v => v === false), 'all labels hidden');
+    assert.ok((await visibleLabels()).every(v => v === false), 'labels start hidden, so they do not cover the paint');
     await page.check('#chk-labels');
-    assert.ok((await visibleLabels()).every(Boolean), 'all labels shown again');
+    assert.ok((await visibleLabels()).every(Boolean), 'all labels shown');
+    await page.uncheck('#chk-labels');
+    assert.ok((await visibleLabels()).every(v => v === false), 'all labels hidden again');
     await page.close();
   });
 
-  await t.test('RN-08 furniture options can be switched on and off from the panel', async () => {
-    const { page, errors } = await openPage(browser);
+  await check('RN-08 furniture options can be switched on and off from the panel', async () => {
+    const { page, errors } = await openPage(browser, { on: BEDROOM });
     const built = (id) => page.evaluate(i => !!window.__room.roomGroup.getObjectByName(i), id);
 
     assert.equal(await built('sofa'), true, 'the sofa starts placed');
@@ -250,8 +269,8 @@ test('render suite', { skip: chromium ? false : 'playwright is not installed' },
     await page.close();
   });
 
-  await t.test('RN-09 furniture can be picked up and dragged around the floor', async () => {
-    const { page, errors } = await openPage(browser);
+  await check('RN-09 furniture can be picked up and dragged around the floor', async () => {
+    const { page, errors } = await openPage(browser, { on: BEDROOM });
     await page.click('#btn-top');                 // straight down: screen x/y map to floor x/z
     await page.waitForTimeout(250);
 
@@ -315,8 +334,8 @@ test('render suite', { skip: chromium ? false : 'playwright is not installed' },
     await page.close();
   });
 
-  await t.test('RN-10 a wall piece slides along its wall and cannot leave it', async () => {
-    const { page, errors } = await openPage(browser);
+  await check('RN-10 a wall piece slides along its wall and cannot leave it', async () => {
+    const { page, errors } = await openPage(browser, { on: BEDROOM });
     const shelves = () => page.evaluate(() => {
       const f = window.__room.config.furniture.find(f => f.id === 'shelves');
       return { from: f.from, y: f.y, w: f.w, h: f.h };
@@ -338,8 +357,8 @@ test('render suite', { skip: chromium ? false : 'playwright is not installed' },
     await page.close();
   });
 
-  await t.test('RN-11 every piece turns, and wall pieces can change wall', async () => {
-    const { page, errors } = await openPage(browser);
+  await check('RN-11 every piece turns, and wall pieces can change wall', async () => {
+    const { page, errors } = await openPage(browser, { on: BEDROOM });
     const shape = (id) => page.evaluate(i => {
       const f = window.__room.config.furniture.find(f => f.id === i);
       return { wall: f.wall, from: f.from, y: f.y, x: f.x, z: f.z, w: f.w, d: f.d, h: f.h, facing: f.facing };
@@ -379,7 +398,7 @@ test('render suite', { skip: chromium ? false : 'playwright is not installed' },
     await page.close();
   });
 
-  await t.test('RN-12 a layout can be saved, reloaded, exported and imported', async () => {
+  await check('RN-12 a layout can be saved, reloaded, exported and imported', async () => {
     const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 } });
     const { page, errors } = await openPage(ctx);
     const posOf = (id) => page.evaluate(i => {
@@ -420,7 +439,8 @@ test('render suite', { skip: chromium ? false : 'playwright is not installed' },
     const dumped = path.join(os.tmpdir(), `room-layout-${process.pid}.json`);
     await download.saveAs(dumped);
     const exported = JSON.parse(fs.readFileSync(dumped, 'utf8'));
-    assert.equal(exported.version, 1);
+    assert.equal(exported.version, 2);
+    assert.equal(exported.paint.planned.bump, 'iron-ore', 'the paint travels with the layout');
     const exportedBed = exported.furniture.find(f => f.id === 'bed');
     assert.ok(Math.abs(exportedBed.x - moved.x) < 1e-6 && Math.abs(exportedBed.z - moved.z) < 1e-6);
     await page.close();
@@ -440,7 +460,8 @@ test('render suite', { skip: chromium ? false : 'playwright is not installed' },
     const hand = { ...exported, furniture: exported.furniture.map(f => f.id === 'bed' ? { ...f, x: 2, z: 2 } : f) };
     fs.writeFileSync(dumped, JSON.stringify(hand));
     await page2.setInputFiles('#file-import', dumped);
-    await page2.waitForTimeout(200);
+    await page2.waitForFunction(() => /Imported/.test(document.getElementById('layout-msg').textContent));
+    await page2.waitForTimeout(100);
     assert.match(await page2.locator('#layout-msg').textContent(), /Imported .* pieces/);
     const imported = await posOf2('bed');
     assert.deepEqual([imported.x, imported.z], [2, 2]);
@@ -448,7 +469,7 @@ test('render suite', { skip: chromium ? false : 'playwright is not installed' },
     // rubbish in is reported, not thrown
     fs.writeFileSync(dumped, JSON.stringify({ version: 99, furniture: [] }));
     await page2.setInputFiles('#file-import', dumped);
-    await page2.waitForTimeout(200);
+    await page2.waitForFunction(() => !/Imported/.test(document.getElementById('layout-msg').textContent));
     assert.match(await page2.locator('#layout-msg').textContent(), /version 99 is not supported/);
     assert.deepEqual(await posOf2('bed'), imported, 'and nothing moved');
 
@@ -463,10 +484,122 @@ test('render suite', { skip: chromium ? false : 'playwright is not installed' },
     await ctx.close();
   });
 
-  await t.test('RN-07 inside view renders without errors', async () => {
+  // average rendered colour of a patch of the canvas around a world point
+  const patch = (page, [x, y, z]) => page.evaluate(([x, y, z]) => {
+    const { THREE, renderer, scene, camera } = window.__room;
+    renderer.render(scene, camera);
+    const c = renderer.domElement, v = new THREE.Vector3(x, y, z).project(camera), n = 24;
+    const t = document.createElement('canvas'); t.width = t.height = n;
+    const g = t.getContext('2d');
+    g.drawImage(c, (v.x + 1) / 2 * c.width - n / 2, (1 - v.y) / 2 * c.height - n / 2, n, n, 0, 0, n, n);
+    const d = g.getImageData(0, 0, n, n).data, s = [0, 0, 0];
+    for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) s[k] += d[i + k] / (n * n);
+    return s;
+  }, [x, y, z]);
+  const lum = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+
+  await check('RN-13 Today / Planned repaints the bump-out and leaves the other walls alone', async () => {
     const { page, errors } = await openPage(browser);
-    await page.click('#btn-inside');
-    await page.waitForTimeout(300);
+    await page.click('#btn-bump');
+    await page.waitForTimeout(200);
+    const { bump, wall } = await page.evaluate(() => {
+      const b = window.__room.config.fixtures.find(f => f.id === 'bump-out');
+      return { bump: [b.x + b.w / 2, 7.8, b.z + b.d], wall: [b.x + b.w + 1.5, 6, -window.__room.config.room.recess.depth] };
+    });
+    const planned = { bump: await patch(page, bump), wall: await patch(page, wall) };
+    await page.screenshot({ path: path.join(OUT, 'bump-planned.png') });
+    await page.click('#btn-today');
+    await page.waitForTimeout(200);
+    const today = { bump: await patch(page, bump), wall: await patch(page, wall) };
+    await page.screenshot({ path: path.join(OUT, 'bump-today.png') });
+
+    assert.ok(planned.bump.every(v => Math.abs(v - 67) < 22), `Iron Ore renders near its chip, 67,67,65 (got ${planned.bump.map(Math.round)})`);
+    assert.ok(lum(today.bump) > 2 * lum(planned.bump), 'the bump-out gets much darker');
+    assert.ok(planned.wall.every((v, i) => Math.abs(v - today.wall[i]) < 3), 'the wall beside it does not change');
+    assert.equal(await page.locator('#btn-today').getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
+
+  await check('RN-14 any surface can be recoloured, and the choice survives a reload', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+    const { page, errors } = await openPage(ctx);
+    const hexes = (p) => p.evaluate(() => Object.fromEntries(
+      Object.entries(window.__room.paintMats).map(([k, m]) => [k, m.userData.hex])));
+    await page.selectOption('#paint-tv-wall', 'iron-ore');
+    await page.selectOption('#paint-bump-sides', 'clay');
+    await page.selectOption('#paint-ceiling', 'custom');
+    await page.fill('#paint-ceiling-custom', '#ffeedd');
+    await page.uncheck('#chk-limewash');
+    const h = await hexes(page);
+    assert.equal(h['tv-wall'], '#434341');
+    assert.equal(h['bump-sides'], '#d2a88c', 'the sides can stay as they are');
+    assert.equal(h.bump, '#434341');
+    assert.equal(h.ceiling, '#ffeedd');
+    assert.equal(await page.evaluate(() => window.__room.paintMats.bump.map), null, 'flat paint has no texture');
+    await page.close();
+
+    const { page: page2, errors: errors2 } = await openPage(ctx);
+    assert.deepEqual(await hexes(page2), h, 'the paint came back');
+    await page2.click('#btn-reset-layout');
+    const reset = await hexes(page2);
+    assert.equal(reset['tv-wall'], '#d2a88c');
+    assert.equal(reset['bump-sides'], '#434341', 'Reset returns to the plan in room.config.js');
+    assert.deepEqual([...errors, ...errors2], []);
+    await ctx.close();
+  });
+
+  await check('RN-15 daylight and lamp-only light the room differently', async () => {
+    const { page, errors } = await openPage(browser);
+    await page.click('#btn-bump');
+    await page.waitForTimeout(200);
+    const at = [8.4, 6, -1];
+    const day = await patch(page, at);
+    await page.click('#btn-evening');
+    await page.waitForTimeout(200);
+    const night = await patch(page, at);
+    assert.ok(lum(night) < 0.8 * lum(day), 'dimmer');
+    assert.ok(night[0] / night[2] > day[0] / day[2], 'and warmer');
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
+
+  await check('RN-16 a layout left over from the old room is kept by name, not applied', async () => {
+    const { page, errors } = await openPage(browser, { seed: () => {
+      if (!localStorage.getItem('room-model:layouts')) localStorage.setItem('room-model:working', JSON.stringify({
+        version: 1, room: { width: 11.0833, length: 10.4167, height: 8 },
+        furniture: [{ id: 'bed', enabled: true, x: 0.5, z: 0.5, w: 5, d: 6.6667, h: 2, facing: 'z-' }] }));
+    } });
+    assert.match(await page.locator('#room-dims').textContent(), /10'-5" × 11'-1"/, 'the corrected room is shown');
+    assert.deepEqual(await page.locator('#sel-layout option').allTextContents(), ['Before the rebuild']);
+    await page.click('#btn-load-layout');
+    const on = await page.evaluate(() => window.__room.config.furniture.filter(window.RoomGeometry.isEnabled).map(f => f.id));
+    assert.deepEqual(on, ['bed'], 'and it can still be loaded');
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
+
+  await check('RN-17 the page stops drawing when nothing changes', async () => {
+    const { page, errors } = await openPage(browser);
+    const frames = () => page.evaluate(() => window.__room.frames);
+    await page.waitForTimeout(500);
+    const idle = await frames();
+    await page.waitForTimeout(400);
+    assert.equal(await frames(), idle, 'an idle page draws nothing');
+    await page.click('#btn-today');
+    await page.waitForTimeout(200);
+    assert.ok(await frames() > idle, 'and wakes up on a change');
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
+
+  await check('RN-07 inside view renders without errors', async () => {
+    const { page, errors } = await openPage(browser);
+    for (const b of ['#btn-bump', '#btn-door', '#btn-inside']) {
+      await page.click(b);
+      await page.waitForTimeout(200);
+      assert.equal(await page.evaluate(() => window.__room.roomGroup.getObjectByName('indoor').visible), true, `${b} shows the ceiling`);
+    }
     await page.screenshot({ path: path.join(OUT, 'inside.png') });
     assert.deepEqual(errors, []);
     await page.close();

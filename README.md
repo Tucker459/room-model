@@ -1,11 +1,11 @@
 # Room Model — Bedroom 6
 
-An interactive 3-D layout of Bedroom 6 (11'-1" × 10'-5") built from the house
-floor plan, rendered in the browser with [Three.js](https://threejs.org/).
-Walking in through the door: the linen closet nook is beside you on the wall
-you came through, the bifold closet is on your left, and the two windows are on
-your right — with the concrete pad, AC condenser and drain outside them.
-Furniture is a catalogue you tick on and off and drag around the room.
+An interactive 3-D model of Bedroom 6 (11'-1" × 10'-5"), built from the house
+floor plan and photos and rendered in the browser with
+[Three.js](https://threejs.org/). Its main job right now is previewing wall
+colour: the **bump-out** beside the door in a near-black limewash
+(Sherwin-Williams Iron Ore, SW 7069) against today's clay limewash. It is also
+a furniture planner: pieces can be switched on and off and dragged around.
 
 **SPEC.md** defines every rule the model must satisfy and how it is tested.
 
@@ -19,15 +19,29 @@ on `file://` URLs, serve the folder instead:
 npm run serve      # python3 -m http.server 8000, then open http://localhost:8000
 ```
 
+## Previewing paint
+
+- **Bump-out** stands you in front of the wall being repainted
+- **Today / Planned** flips between the paint in the photos and the plan
+- **Daylight / Lamp only** changes the light; dark paint changes a lot with it
+- Every surface has its own colour: pick from the list, or **Custom…** for any
+  colour. Set *Bump-out sides* back to clay to see only the front painted
+- **Limewash texture** switches between cloudy brushwork and flat paint
+- **Dries lighter by** shows the colour if the limewash cures paler than its chip
+
+Add colours to the list in `room.config.js` under `paint.palette`. Iron Ore is
+the published value; the clay is estimated from photos. A screen is a guide, not
+a sample, so test a board on the wall before buying.
+
 ## Controls
 
 - Left-drag: orbit · scroll: zoom · right-drag: pan
-- **Reset view**, **Top view** (oriented like the plan), **Inside**
+- **Reset view**, **Top view**, **Bump-out**, **From the door**, **Inside**
 - **Show labels** toggles the name tags
 - Width / Length / Height inputs rebuild the room live; the **Spec check**
   section shows any rule the current layout breaks
 - **Furniture** lists every piece; tick to place it, untick to take it away
-- **Reset layout** puts every piece back where `room.config.js` starts it
+- **Reset layout** puts the furniture and the paint back to `room.config.js`
 
 Walls facing the camera are hidden (together with their doors, windows,
 wall-mounted furniture and labels), so you can always see into the room.
@@ -57,7 +71,7 @@ you have blocked.
 
 ## Saving layouts
 
-Where everything stands is kept in your browser, so a refresh does not lose it.
+Where everything stands, and the paint, is kept in your browser, so a refresh does not lose it.
 In the **Layout** section:
 
 - **Save** — keep the current arrangement under a name
@@ -66,8 +80,8 @@ In the **Layout** section:
 - **Export** / **Import** — the same thing as a `.json` file you can keep in
   the repo or send to someone
 
-A saved layout holds positions and sizes only — names, colours and shapes
-always come from `room.config.js` — so old layouts keep working when the
+A saved layout holds positions, sizes and wall paint. Furniture names, colours
+and shapes always come from `room.config.js` — so old layouts keep working when the
 furniture catalogue changes. Importing a file that is not a layout says so and
 changes nothing.
 
@@ -76,15 +90,14 @@ Browsers refuse local storage on `file://` pages, so open the model through
 
 ## Furniture options
 
-Bed, nightstand and dresser are what is in the room today. The rest are
-options: sofa, TV on an easel, vanity, cabinet, rug, full-length mirror,
-bulletin board, wall-mounted clothes rack and floating shelves.
+Switched on are the pieces in the photos: desk, chair, leaning mirror, TV, file
+cabinet with printer, side table with lamp, and two frames. The rest are
+options, off to start with: bed, nightstand, dresser, sofa, vanity, TV on an
+easel, cabinet, rug, wall mirror, clothes rack, bulletin board and shelves.
 
-Only two patches of floor in an 11' × 10' room take a large piece, so the floor
-options pair up on a shared slot — **sofa / vanity** under the windows and
-**TV-on-easel / cabinet** on the back wall facing the bed. Switch on both halves
-of a pair and the spec check names the clash (or just drag one of them
-somewhere else). The wall pieces and the rug are independent.
+To see it as a bedroom, untick the desk, chair, leaning mirror and TV and tick
+the bed, dresser and whatever else you like. Some options share a spot
+(**sofa / vanity**, **TV-on-easel / cabinet**); the spec check names any clash.
 
 ## Describe the room
 
@@ -93,20 +106,22 @@ The coordinate system, the meaning of every field, and the list of
 assumptions taken from the plan are in `SPEC.md`.
 
 ```js
-// walls are named as you meet them walking in: back = the wall you came
-// through, left = closet, right = windows, front = the wall facing you
-room:      { width: ft(11, 1), length: ft(10, 5), height: ft(8) },
-openings:  [ { type: 'door', wall: 'back', from: ft(0, 9), width: ft(2, 6), ... }, ... ],
-fixtures:  [ { name: 'Linen closet', x: ft(3, 6), z: 0, w: ft(2, 3), d: ft(3), h: ft(8) } ],
+// ids describe the top view: back = door wall, left = closet, right = windows,
+// front = TV wall. Walking in, the closet is on your right.
+room:      { width: ft(10, 5), length: ft(11, 1), height: ft(9), recess: {...} },
+openings:  [ { type: 'door', wall: 'back', from: ft(0, 5), width: ft(2, 6), ... }, ... ],
+fixtures:  [ { id: 'bump-out', x: ft(3, 4), z: 0, w: ft(3, 6), d: ft(1, 4), h: ft(9) }, ... ],
+paint:     { palette: [ { id: 'iron-ore', name: 'Iron Ore SW 7069', hex: '#434341' }, ... ],
+             planned: { bump: 'iron-ore', 'bump-sides': 'iron-ore' }, ... },
 furniture: [
   // kind: 'floor' (default) — x/z is the back-left corner, w along x, d along z
-  { id: 'bed', name: 'Bed (queen)', enabled: true, x: ft(4, 5), z: ft(4), w: ft(6, 8), d: ft(5), h: ft(2), color: '#7f8cff' },
+  { id: 'desk', name: 'Desk', enabled: true, x: ft(7, 11), z: ft(2, 9), w: ft(2, 4), d: ft(4, 7), h: ft(2, 5), ... },
   // kind: 'wall' — hangs on `wall` at `from` along it, `y` above the floor
-  { id: 'shelves', kind: 'wall', shape: 'shelves', shelves: 3, wall: 'front', from: ft(0, 5), w: ft(3), d: ft(0, 10), y: ft(3, 4), h: ft(2) },
+  { id: 'shelves', kind: 'wall', wall: 'front', from: ft(7, 5), w: ft(3), d: ft(0, 10), y: ft(3, 4), h: ft(2), ... },
   // kind: 'rug' — lies flat; other pieces stand on it
-  { id: 'rug', kind: 'rug', shape: 'rug', x: ft(2), z: ft(4, 6), w: ft(8), d: ft(5), h: ft(0, 1) },
+  { id: 'rug', kind: 'rug', x: ft(1, 6), z: ft(4, 6), w: ft(8), d: ft(5), h: ft(0, 1), ... },
 ],
-exterior:  { side: 'front', pad: {...}, ac: {...}, drain: {...} },
+exterior:  { side: 'right', pad: {...}, ac: {...}, drain: {...} },
 ```
 
 ## Tests
@@ -114,7 +129,7 @@ exterior:  { side: 'front', pad: {...}, ac: {...}, drain: {...} },
 ```sh
 npm install
 npx playwright install chromium   # once, for the browser suite
-npm test                          # 50 tests: spec rules, geometry helpers, rendering
+npm test                          # 59 checks: spec rules, geometry, paint, rendering
 ```
 
 `npm run test:spec` runs the rule checks without a browser. The render suite
@@ -128,6 +143,8 @@ offline, and writes screenshots to `test/output/`.
 | `index.html` | the viewer (Three.js scene, side panel) |
 | `room.config.js` | the room description you edit |
 | `src/geometry.js` | wall/opening geometry, clearance rules, `validate()` |
+| `src/paint.js` | paint colours, the limewash texture |
 | `test/spec.test.js` | rule and geometry tests (Node, no browser) |
 | `test/render.test.js` | Playwright tests against the rendered page |
+| `test/render-shards.js` | runs them in three parallel parts |
 | `SPEC.md` | requirements, assumptions, test plan |

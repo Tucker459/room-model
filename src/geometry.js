@@ -143,12 +143,26 @@
   const FACINGS = ['z+', 'x+', 'z-', 'x-'];        // 90° steps, clockwise in plan
   const snapTo = (v, step = NUDGE) => Math.round(v / step) * step;
 
+  /*
+   * room.recess {from, width, depth} is a stretch of the back wall that sits
+   * further back than the rest, so the floor runs on past z = 0 there. The
+   * room is its main rectangle plus that notch.
+   */
+  const inRecessSpan = (room, x, w) => !!room.recess &&
+    x >= room.recess.from - EPS && x + w <= room.recess.from + room.recess.width + EPS;
+  const recessRect = (room) => room.recess &&
+    { x: room.recess.from, z: -room.recess.depth, w: room.recess.width, d: room.recess.depth };
+  function insideRoom(room, r) {
+    if (r.z >= -EPS) return rectInside(r, roomRect(room));
+    return inRecessSpan(room, r.x, r.w) && r.z >= -room.recess.depth - EPS &&
+      r.x + r.w <= room.width + EPS && r.z + r.d <= room.length + EPS;
+  }
+
   // Keep a footprint of w × d inside the room outline.
   function clampToRoom(room, w, d, x, z) {
-    return {
-      x: Math.min(Math.max(x, 0), Math.max(0, room.width - w)),
-      z: Math.min(Math.max(z, 0), Math.max(0, room.length - d)),
-    };
+    const cx = Math.min(Math.max(x, 0), Math.max(0, room.width - w));
+    const zMin = inRecessSpan(room, cx, w) ? -room.recess.depth : 0;
+    return { x: cx, z: Math.min(Math.max(z, zMin), Math.max(0, room.length - d)) };
   }
   // Keep a wall piece inside its wall and under the ceiling.
   function clampToWall(room, f, from, y) {
@@ -221,6 +235,7 @@
 
   const CLOSET_CLEARANCE = 2;   // ft of free floor in front of a closet opening
   const WINDOW_ZONE = 0.5;      // ft in front of a window where tall items would block it
+  const WINDOW_FURNITURE_MAX = 3; // ft — a desk may stand under a low sill; a bookcase may not
   const AC_WALL_CLEARANCE = 1;  // ft between the house wall and the condenser
 
   function closetAlcove(room, c) {
@@ -251,11 +266,12 @@
    * ---------- saving and loading a layout ----------
    * A layout is just where every piece stands, plus the room it stands in —
    * enough to put a dragged-around room back together, and small enough to
-   * keep in localStorage or hand around as a file. It carries no names,
-   * colours or shapes: those always come from room.config.js, so a saved
-   * layout keeps working when the catalogue changes.
+   * keep in localStorage or hand around as a file. It carries no furniture
+   * names, colours or shapes: those always come from room.config.js, so a
+   * saved layout keeps working when the catalogue changes. (The viewer adds
+   * the wall paint choices next to it; see paint.js.)
    */
-  const LAYOUT_VERSION = 1;
+  const LAYOUT_VERSION = 2;   // 1 was the room before it was corrected from photos
   const NUMERIC = ['w', 'd', 'h', 'x', 'z', 'from', 'y'];
 
   function layoutOf(config) {
@@ -280,10 +296,17 @@
   function applyLayout(config, layout) {
     if (!layout || typeof layout !== 'object' || !Array.isArray(layout.furniture))
       throw new Error('that file is not a saved layout');
-    if (layout.version !== LAYOUT_VERSION)
+    const old = layout.version === 1;
+    if (!old && layout.version !== LAYOUT_VERSION)
       throw new Error(`layout version ${layout.version} is not supported (this is version ${LAYOUT_VERSION})`);
 
-    const room = layout.room || {};
+    // Version 1 described a room with the wrong proportions: keep the pieces,
+    // drop its dimensions, and switch off anything it had never heard of.
+    const room = old ? {} : layout.room || {};
+    if (old) {
+      const known = new Set(layout.furniture.map(s => s?.id));
+      for (const f of config.furniture || []) if (!known.has(f.id)) f.enabled = false;
+    }
     for (const k of ['width', 'length', 'height']) {
       if (Number.isFinite(room[k]) && room[k] > 0) config.room[k] = room[k];
     }
@@ -321,7 +344,6 @@
     }
     if (issues.length) return issues;
     const H = room.height;
-    const rr = roomRect(room);
 
     // Openings sit on a real wall, inside it, and within the ceiling height.
     openings.forEach((o, i) => {
@@ -336,6 +358,16 @@
       if (bottom < -EPS) say('R-02', `${id}: sill below the floor`);
       if (top > H + EPS) say('R-02', `${id}: top (${fmtFt(top)}) is above the ceiling (${fmtFt(H)})`);
     });
+    if (room.recess) {
+      const r = room.recess;
+      if (!(r.width > 0 && r.depth > 0)) say('R-14', 'the recess needs a positive width and depth');
+      if (r.from < -EPS || r.from + r.width > room.width + EPS)
+        say('R-14', `the recess runs past the end of the back wall (${fmtFt(room.width)})`);
+      openings.forEach((o, i) => {
+        if (o.wall === 'back' && spansOverlap(o.from, o.from + o.width, r.from, r.from + r.width))
+          say('R-14', `${name(o, i)} overlaps the recess`);
+      });
+    }
     // No two openings on the same wall overlap.
     for (let i = 0; i < openings.length; i++) for (let j = i + 1; j < openings.length; j++) {
       const a = openings[i], b = openings[j];
@@ -359,7 +391,7 @@
     ];
     for (const s of solids) {
       if (!(s.rect.w > 0 && s.rect.d > 0 && s.h > 0)) say('R-07', `${s.label}: w, d and h must be positive`);
-      else if (!rectInside(s.rect, rr)) say('R-07', `${s.label} extends outside the room`);
+      else if (!insideRoom(room, s.rect)) say('R-07', `${s.label} extends outside the room`);
     }
     for (let i = 0; i < solids.length; i++) for (let j = i + 1; j < solids.length; j++) {
       if (rectsOverlap(solids[i].rect, solids[j].rect))
@@ -399,7 +431,7 @@
     // R-13 rugs lie flat inside the room; anything may stand on them.
     for (const { f, label } of rugs) {
       if (!(f.w > 0 && f.d > 0 && f.h > 0)) { say('R-13', `${label}: w, d and h must be positive`); continue; }
-      if (!rectInside(itemRect(f), rr)) say('R-13', `${label} extends outside the room`);
+      if (!insideRoom(room, itemRect(f))) say('R-13', `${label} extends outside the room`);
       if (f.h > RUG_MAX_THICKNESS + EPS)
         say('R-13', `${label} is ${fmtFt(f.h)} thick; a rug must lie flat (${fmtFt(RUG_MAX_THICKNESS)} or less)`);
     }
@@ -423,7 +455,8 @@
         for (const s of solids) {
           if (!rectsOverlap(zone, s.rect)) continue;
           if (s.kind === 'fixture') say('R-06', `${s.label} covers ${id}`);
-          else if (s.h > (o.sill || 0) + EPS) say('R-06', `${s.label} (${fmtFt(s.h)} tall) rises above the sill of ${id} (${fmtFt(o.sill || 0)})`);
+          const limit = Math.max(o.sill || 0, WINDOW_FURNITURE_MAX);
+          if (s.kind !== 'fixture' && s.h > limit + EPS) say('R-06', `${s.label} (${fmtFt(s.h)} tall) blocks ${id}; keep it under ${fmtFt(limit)}`);
         }
       } else say('R-02', `${id}: unknown opening type "${o.type}"`);
     });
@@ -458,7 +491,8 @@
     itemKind, isEnabled, activeFurniture, furnitureOfKind, wallItemRect, wallItemSpan,
     inwardDepth, snapTo, clampToRoom, clampToWall, rotatedItem, rotateItem, nextWall,
     placeFloorItem, placeWallItem, layoutOf, applyLayout,
-    CLOSET_CLEARANCE, WINDOW_ZONE, AC_WALL_CLEARANCE, RUG_MAX_THICKNESS, NUDGE, FACINGS,
+    insideRoom, recessRect,
+    CLOSET_CLEARANCE, WINDOW_ZONE, WINDOW_FURNITURE_MAX, AC_WALL_CLEARANCE, RUG_MAX_THICKNESS, NUDGE, FACINGS,
     LAYOUT_VERSION,
   };
 });
