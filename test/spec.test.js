@@ -504,6 +504,33 @@ test('G-06 applyLayout ignores what it cannot trust and reports what it will not
   }
 });
 
+test('G-07 the sofa comes in cognac leather and olive, and the choice is saved', () => {
+  const sofaOf = (c) => c.furniture.find(f => f.id === 'sofa');
+  const cfg = clone(config), sofa = sofaOf(cfg);
+  assert.deepEqual(sofa.finishes.map(x => [x.id, x.surface]),
+    [['cognac-leather', 'leather'], ['olive-velvet', 'velvet'], ['olive-weave', 'weave']]);
+  const rgb = (hex) => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+  for (const { id, hex } of sofa.finishes) {
+    const [r, g, b] = rgb(hex);
+    assert.ok(id.startsWith('olive') ? g > r && g > b : r > g && g > b, `${id} is the right side of brown/green`);
+    assert.ok(P.lrv(hex) < 10, `${id} is deep`);
+  }
+  sofa.finish = 'olive-velvet';
+  const back = clone(config);
+  G.applyLayout(back, clone(G.layoutOf(cfg)));
+  assert.equal(G.finishOf(sofaOf(back)).id, 'olive-velvet');
+  G.applyLayout(back, { version: G.LAYOUT_VERSION, furniture: [{ id: 'sofa', finish: 'hot-pink' }] });
+  assert.equal(G.finishOf(sofaOf(back)).id, 'olive-velvet', 'a finish that is not offered is ignored');
+});
+
+test('G-07 the sofa fits on the TV wall beside today\'s furniture', () => {
+  const cfg = clone(config), sofa = cfg.furniture.find(f => f.id === 'sofa');
+  const { replaces, ...spot } = sofa.otherSpot;
+  Object.assign(sofa, spot, { enabled: true });
+  for (const f of cfg.furniture) if (replaces.includes(f.id)) f.enabled = false;
+  assert.deepEqual(G.validate(cfg), []);
+});
+
 test('G-06 a layout from before the rebuild keeps its pieces but not its room', () => {
   const cfg = clone(config);
   const applied = G.applyLayout(cfg, {

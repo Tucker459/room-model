@@ -274,6 +274,10 @@
   const LAYOUT_VERSION = 2;   // 1 was the room before it was corrected from photos
   const NUMERIC = ['w', 'd', 'h', 'x', 'z', 'from', 'y'];
 
+  // The finish a piece is in, if it comes in several, and its overall colour.
+  const finishOf = (f) => f.finishes && (f.finishes.find(x => x.id === f.finish) || f.finishes[0]);
+  const itemColor = (f) => finishOf(f)?.hex || f.color;
+
   function layoutOf(config) {
     return {
       version: LAYOUT_VERSION,
@@ -282,6 +286,7 @@
         const o = { id: f.id, enabled: isEnabled(f), w: f.w, d: f.d, h: f.h };
         if (itemKind(f) === 'wall') { o.wall = f.wall; o.from = f.from; o.y = f.y || 0; }
         else { o.x = f.x; o.z = f.z; if (f.facing) o.facing = f.facing; }
+        if (f.finishes) o.finish = finishOf(f).id;
         return o;
       }),
     };
@@ -318,6 +323,7 @@
       if (typeof saved.enabled === 'boolean') f.enabled = saved.enabled;
       for (const k of NUMERIC) if (Number.isFinite(saved[k])) f[k] = saved[k];
       if (FACINGS.includes(saved.facing)) f.facing = saved.facing;
+      if (f.finishes?.some(x => x.id === saved.finish)) f.finish = saved.finish;
       if (itemKind(f) === 'wall') {
         if (WALLS.includes(saved.wall)) f.wall = saved.wall;
         placeWallItem(config.room, f, f.from, f.y || 0);
@@ -491,7 +497,7 @@
     itemKind, isEnabled, activeFurniture, furnitureOfKind, wallItemRect, wallItemSpan,
     inwardDepth, snapTo, clampToRoom, clampToWall, rotatedItem, rotateItem, nextWall,
     placeFloorItem, placeWallItem, layoutOf, applyLayout,
-    insideRoom, recessRect,
+    insideRoom, recessRect, finishOf, itemColor,
     CLOSET_CLEARANCE, WINDOW_ZONE, WINDOW_FURNITURE_MAX, AC_WALL_CLEARANCE, RUG_MAX_THICKNESS, NUDGE, FACINGS,
     LAYOUT_VERSION,
   };

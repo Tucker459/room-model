@@ -33,10 +33,18 @@ Add colours to the list in `room.config.js` under `paint.palette`. Iron Ore is
 the published value; the clay is estimated from photos. A screen is a guide, not
 a sample, so test a board on the wall before buying.
 
+## Trying sofa finishes
+
+Under **Sofa**, pick dark cognac leather, deep olive velvet or deep olive weave.
+The first pick puts the sofa in the room: under the windows if that spot is
+free, otherwise on the TV wall in place of the leaning TV. The **Sofa** view
+faces it. Finishes are listed on the sofa in `room.config.js`; add or adjust
+them there.
+
 ## Controls
 
 - Left-drag: orbit · scroll: zoom · right-drag: pan
-- **Reset view**, **Top view**, **Bump-out**, **From the door**, **Inside**
+- **Reset view**, **Top view**, **Bump-out**, **Sofa**, **From the door**, **Inside**
 - **Show labels** toggles the name tags
 - Width / Length / Height inputs rebuild the room live; the **Spec check**
   section shows any rule the current layout breaks
@@ -129,7 +137,7 @@ exterior:  { side: 'right', pad: {...}, ac: {...}, drain: {...} },
 ```sh
 npm install
 npx playwright install chromium   # once, for the browser suite
-npm test                          # 59 checks: spec rules, geometry, paint, rendering
+npm test                          # 62 checks: spec rules, geometry, paint, rendering
 ```
 
 `npm run test:spec` runs the rule checks without a browser. The render suite

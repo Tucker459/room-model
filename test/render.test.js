@@ -593,6 +593,36 @@ test('render suite', { skip: chromium ? false : 'playwright is not installed' },
     await page.close();
   });
 
+  await check('RN-18 picking a sofa finish places the sofa and upholsters it', async () => {
+    const { page, errors } = await openPage(browser);
+    const state = () => page.evaluate(() => {
+      const { config, roomGroup } = window.__room, on = (id) => !!roomGroup.getObjectByName(id);
+      return { sofa: on('sofa'), tv: on('tv'), desk: on('desk'), finish: config.furniture.find(f => f.id === 'sofa').finish };
+    });
+    assert.equal((await state()).sofa, false);
+    await page.click('#finish-olive-velvet');
+    assert.deepEqual(await state(), { sofa: true, tv: false, desk: true, finish: 'olive-velvet' }, 'only the TV makes way');
+    assert.equal(await page.locator('#issues').textContent(), 'All spec rules pass.');
+    await page.click('#btn-sofa');
+    await page.waitForTimeout(200);
+    assert.match(await page.locator('#sofa-note').textContent(), /Took out TV/);
+    const seat = await page.evaluate(() => {
+      const f = window.__room.config.furniture.find(f => f.id === 'sofa');
+      return [f.x + f.w * 0.3, 1.46, f.z + 0.8];
+    });
+    const olive = await patch(page, seat);
+    await page.screenshot({ path: path.join(OUT, 'sofa-olive.png') });
+    await page.click('#finish-cognac-leather');
+    await page.waitForTimeout(200);
+    const cognac = await patch(page, seat);
+    await page.screenshot({ path: path.join(OUT, 'sofa-cognac.png') });
+    assert.ok(olive[1] > olive[0] && olive[1] > olive[2], `olive reads green (got ${olive.map(Math.round)})`);
+    assert.ok(cognac[0] > 1.2 * cognac[1] && cognac[1] > cognac[2], `cognac reads brown (got ${cognac.map(Math.round)})`);
+    assert.equal(await page.locator('#finish-cognac-leather').getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
+
   await check('RN-07 inside view renders without errors', async () => {
     const { page, errors } = await openPage(browser);
     for (const b of ['#btn-bump', '#btn-door', '#btn-inside']) {

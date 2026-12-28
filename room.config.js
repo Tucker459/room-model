@@ -83,6 +83,11 @@
      *   facing: which way a floor piece looks ('x+', 'x-', 'z+', 'z-').
      *   shape:  how it is drawn; anything unknown falls back to a plain box.
      *
+     *   finishes: upholstery choices, one picked by `finish`; `surface` is
+     *           'leather', 'velvet' or 'weave'. Overrides `color`.
+     *   otherSpot: where the panel puts the piece if its own spot is taken,
+     *           and which pieces that one replaces.
+     *
      * Positions are the starting layout; pieces can be dragged in the viewer.
      */
     furniture: [
@@ -114,7 +119,15 @@
         x: ft(8, 9),  z: 0,         w: ft(1, 8), d: ft(3, 6), h: ft(2, 10), color: '#a3775b', shape: 'cabinet', facing: 'x-' },
       // Sofa / vanity share the spot under the windows.
       { id: 'sofa',     name: 'Sofa (two-seater)', enabled: false, shape: 'sofa',     facing: 'x-',
-        x: ft(7, 9),  z: ft(3, 8), w: ft(2, 8), d: ft(4, 6), h: ft(2, 8),  color: '#6d7f8f' },
+        x: ft(7, 9),  z: ft(3, 8), w: ft(2, 8), d: ft(4, 6), h: ft(2, 8),
+        finish: 'cognac-leather',
+        finishes: [
+          { id: 'cognac-leather', name: 'Dark cognac leather', hex: '#634329', surface: 'leather' },
+          { id: 'olive-velvet',   name: 'Deep olive velvet',   hex: '#474b29', surface: 'velvet' },
+          { id: 'olive-weave',    name: 'Deep olive weave',    hex: '#525634', surface: 'weave' },
+        ],
+        // on the clay TV wall, looking at the bump-out
+        otherSpot: { x: ft(3), z: ft(8, 5), w: ft(4, 6), d: ft(2, 8), facing: 'z-', replaces: ['tv'] } },
       { id: 'vanity',   name: 'Vanity',            enabled: false, shape: 'vanity',   facing: 'x-',
         x: ft(8, 11), z: ft(3, 8), w: ft(1, 6), d: ft(3, 6), h: ft(2, 6),  color: '#d8c3a5' },
       // TV on easel / cabinet share the spot in front of the bump-out.

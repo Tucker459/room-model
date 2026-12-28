@@ -142,6 +142,7 @@ tested by `G-06`).
 | A layout stores **positions and sizes only** — never names, colours or shapes. | Those live in `room.config.js`, so a saved layout keeps working when the catalogue is restyled. |
 | `applyLayout` **skips** what it cannot trust: unknown ids, values that are not finite numbers, walls and facings that are not real. | Layouts arrive from a file the user picked; a bad one must not corrupt the room. |
 | Positions are re-clamped on apply. | A layout saved for a bigger room must not leave pieces outside this one. |
+| A piece with `finishes` also saves its `finish`; one that is not offered is ignored. | Same reasoning as the paint. |
 | `version: 1` layouts (from before the room was corrected) load without their room dimensions, and pieces they never mention are switched off. The viewer keeps an unsaved one as "Before the rebuild". | Nobody loses an arrangement, and nobody is put back in the wrong room. |
 | Any other `version` mismatch **throws** with a readable message. | Silently half-applying an old format is worse than refusing it. |
 
@@ -171,6 +172,23 @@ How to read the colours:
   hard to reach in true lime. That is what the slider is for; the real answer
   is a sample board.
 
+### 4.3 Sofa finishes
+
+The sofa comes in the finishes the user asked for. A finish is a colour and a
+`surface`, which sets how it takes the light. As with paint, the texture
+averages out to the hex. The hexes are chosen by eye to fit the description,
+not taken from a real fabric. Tested by `G-07` and RN-18.
+
+| Finish | Colour | Brief |
+| --- | --- | --- |
+| Dark cognac leather | `#634329` | saddle or tobacco brown, not orange-tan |
+| Deep olive velvet | `#474b29` | green to balance the pink and orange of the clay |
+| Deep olive weave | `#525634` | the same green in a textured weave, which reads a little lighter |
+
+The sofa's own spot is under the windows. Picking a finish while that spot is
+taken (by the desk, today) stands it on the clay TV wall facing the bump-out
+instead, and switches off the leaning TV (`otherSpot`).
+
 Geometry helpers have their own unit tests (G-01 … G-04): wall panel
 tiling around openings, wall-frame mapping, feet-inches formatting, and the
 rectangle/circle overlap helpers used by the rules above.
@@ -196,6 +214,7 @@ rectangle/circle overlap helpers used by the rules above.
 | RN-15 | Lighting can be switched. | Lamp only is dimmer and warmer than daylight. | RN-15 |
 | RN-16 | A layout from the old room is not applied over the new one. | It appears in the list as "Before the rebuild" and still loads. | RN-16 |
 | RN-17 | The page draws only when something changes. | The frame count stands still while idle and moves on a click. | RN-17 |
+| RN-18 | Picking a sofa finish places the sofa in that finish. | Only the TV makes way, the spec check stays green, and the seat renders green for olive and brown for cognac. | RN-18 |
 
 Wall-mounted pieces are parented to their wall group, so they are hidden and
 shown with the wall they hang on (checked in RN-01).
@@ -245,7 +264,7 @@ Every furniture position is a **starting position**. Drag anything anywhere.
 ```sh
 npm install                      # three.js (served locally to the tests) + playwright
 npx playwright install chromium  # once, for the render suite
-npm test                         # spec + render suites (59 checks)
+npm test                         # spec + render suites (62 checks)
 npm run test:spec                # config/geometry rules only, no browser
 npm run test:render              # browser suite only
 ```

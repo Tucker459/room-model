@@ -60,7 +60,12 @@
     .paint-row .pick { display: flex; gap: 4px; }
     #panel .paint-row select { margin: 0; min-width: 0; }
     .paint-row input[type=color] { flex: 0 0 28px; width: 28px; height: 27px; padding: 1px; background: #121317; border: 1px solid var(--border); border-radius: 4px; }
-    #paint-note { font-size: 12px; color: var(--muted); line-height: 1.4; margin-top: 6px; }
+    .finishes { display: grid; gap: 6px; }
+    .finishes button { display: flex; align-items: center; gap: 10px; text-align: left; padding: 7px 10px; }
+    .finishes button[aria-pressed=true] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+    .finishes .swatch { width: 22px; height: 22px; border-radius: 3px; border: 1px solid #ffffff40; flex: none; }
+    #sofa-note:empty { display: none; }
+    #paint-note, #sofa-note { font-size: 12px; color: var(--muted); line-height: 1.4; margin-top: 6px; }
     label.slider { display: block; font-size: 13px; margin-top: 10px; }
     label.slider input { width: 100%; accent-color: var(--accent); }
     #view { flex: 1; min-width: 0; position: relative; overflow: hidden; }
@@ -97,6 +102,7 @@
         <button id="btn-reset">Reset view</button>
         <button id="btn-top">Top view</button>
         <button id="btn-bump">Bump-out</button>
+        <button id="btn-sofa">Sofa</button>
         <button id="btn-door">From the door</button>
         <button id="btn-inside">Inside</button>
       </div>
@@ -116,6 +122,10 @@
         <input id="in-dry" type="range" min="0" max="30" step="5"></label>
       <div id="paint-note"></div>
       <label class="check"><input id="chk-labels" type="checkbox"> Show labels</label>
+
+      <h2>Sofa</h2>
+      <div class="finishes" id="sofa-finishes" role="group" aria-label="Sofa finish"></div>
+      <div id="sofa-note" role="status"></div>
 
       <h2>Selected</h2>
       <p class="hint" id="sel-empty">Click a piece to pick it up. Drag to move it,
@@ -173,6 +183,7 @@
   <script type="module">
     import * as THREE from 'three';
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
     import { Reflector } from 'three/addons/objects/Reflector.js';
 
     const G = window.RoomGeometry, P = window.RoomPaint;
@@ -208,7 +219,7 @@
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.normalBias = 0.04;
     sun.shadow.radius = 8;
-    const lamp = new THREE.PointLight(0xffc27a, 0, 0, 2);
+    const lamp = new THREE.PointLight(0xffc27a, 0, 0, 1);   // gentler than real falloff, so the wall behind it is not burnt out
     scene.add(ambient, windowLight, windowLight.target, sun, sun.target, lamp);
 
     // Draw only when something changed: an idle page should cost nothing.
@@ -223,7 +234,8 @@
       ambient.intensity = day ? 2.6 : 0.9;
       windowLight.intensity = day ? 0.9 : 0;
       sun.intensity = day ? 0.45 : 0.12;
-      lamp.intensity = day ? 0 : 60;
+      lamp.intensity = day ? 0 : 9;
+      M.bulb.emissiveIntensity = day ? 0.6 : 2;
       M.linePale.color.set(day ? 0xb4b0a9 : 0x5c4a38);   // lines ignore the lights
       $('btn-daylight').setAttribute('aria-pressed', day);
       $('btn-evening').setAttribute('aria-pressed', !day);
@@ -648,6 +660,60 @@
       parent.add(m);
       return m;
     }
+    /*
+     * Upholstery. Each finish is one shared material. The texture averages out
+     * to the finish's own hex, the same way the limewash does.
+     */
+    const upholsteryMats = new Map(), UPHOLSTERY_FT = { leather: 5, velvet: 6, weave: 0.8 };
+    function weaveField(size, threads) {
+      const out = new Float32Array(size * size), px = size / threads;
+      for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+        const over = (Math.floor(x / px) + Math.floor(y / px)) % 2;       // which thread is on top
+        const across = ((over ? y : x) % px + 0.5) / px, slub = field[((over ? Math.floor(y / px) : Math.floor(x / px)) * 37 % 512) * 512 + (over ? x : y)];
+        out[y * size + x] = (over ? 0.25 : -0.25) + 0.7 * (Math.sin(across * Math.PI) - 0.64) + 0.6 * slub;
+      }
+      return out;
+    }
+    function upholstery(fin) {
+      if (upholsteryMats.has(fin.id)) return upholsteryMats.get(fin.id);
+      const size = fin.surface === 'weave' ? 256 : FIELD_SIZE;
+      const fld = fin.surface === 'weave' ? weaveField(size, 24) : field.map(v => v * (fin.surface === 'velvet' ? 0.5 : 0.8));
+      const canvasOf = (px) => {
+        const c = document.createElement('canvas'); c.width = c.height = size;
+        c.getContext('2d').putImageData(new ImageData(px, size, size), 0, 0);
+        const t = new THREE.CanvasTexture(c);
+        t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8;
+        return t;
+      };
+      const map = canvasOf(P.limewashPixels(fin.hex, fld));
+      map.colorSpace = THREE.SRGBColorSpace;
+      const m = new THREE.MeshPhysicalMaterial({ map, roughness: { leather: 0.42, velvet: 0.95, weave: 1 }[fin.surface] ?? 0.9 });
+      if (fin.surface === 'velvet') Object.assign(m, { sheen: 1, sheenRoughness: 0.35, sheenColor: new THREE.Color(fin.hex).lerp(new THREE.Color('#ffffff'), 0.12) });
+      if (fin.surface === 'weave') { m.bumpMap = map; m.bumpScale = 1; }
+      m.userData.feet = UPHOLSTERY_FT[fin.surface] || 5;
+      upholsteryMats.set(fin.id, m);
+      return m;
+    }
+    // A soft-edged block, textured at real scale whichever way each side faces.
+    function padded(parent, mat, w, h, d, x, y, z, r) {
+      const geo = new RoundedBoxGeometry(w, h, d, 4, Math.min(r, w / 2.01, h / 2.01, d / 2.01));
+      const { position: p, normal: n, uv } = geo.attributes, k = mat.userData.feet;
+      for (let i = 0; i < p.count; i += 3) {
+        // one projection per triangle, or the texture smears across the corners
+        const nx = Math.abs(n.getX(i) + n.getX(i + 1) + n.getX(i + 2)), ny = Math.abs(n.getY(i) + n.getY(i + 1) + n.getY(i + 2)), nz = Math.abs(n.getZ(i) + n.getZ(i + 1) + n.getZ(i + 2));
+        for (let j = i; j < i + 3; j++) {
+          const X = p.getX(j) + x, Y = p.getY(j) + y, Z = p.getZ(j) + z;
+          if (ny >= nx && ny >= nz) uv.setXY(j, X / k, Z / k);
+          else if (nx >= nz) uv.setXY(j, Z / k, Y / k);
+          else uv.setXY(j, X / k, Y / k);
+        }
+      }
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z);
+      m.castShadow = m.receiveShadow = true;
+      parent.add(m);
+      return m;
+    }
     function facePlane(parent, mat, w, h, x, y, z) {
       const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
       m.position.set(x, y, z);
@@ -687,17 +753,20 @@
         }
       },
 
-      sofa(g, s, c) {
-        const plinth = 0.45, back = 0.35, armW = 0.3;
-        const seatH = s.H - plinth;
-        part(g, c.dark, s.W, plinth, s.D, 0, plinth / 2, 0);
-        part(g, c.main, s.W, seatH, back, 0, plinth + seatH / 2, -s.D / 2 + back / 2);
+      sofa(g, s, c, f) {
+        const m = upholstery(G.finishOf(f)), foot = 0.35, back = 0.5, armW = 0.42;
+        const seat = 1.45, armH = Math.min(2.05, s.H - 0.3);
+        for (const sx of [-1, 1]) for (const sz of [-1, 1])
+          part(g, M.black, 0.14, foot, 0.14, sx * (s.W / 2 - 0.3), foot / 2, sz * (s.D / 2 - 0.3));
+        padded(g, m, s.W - 0.1, seat - 0.45 - foot, s.D - 0.1, 0, (seat - 0.45 + foot) / 2, 0, 0.06);
+        padded(g, m, s.W, s.H - foot, back, 0, (s.H + foot) / 2, -s.D / 2 + back / 2, 0.12);
         for (const sx of [-1, 1])
-          part(g, c.main, armW, seatH - 0.35, s.D - back, sx * (s.W / 2 - armW / 2), plinth + (seatH - 0.35) / 2, back / 2);
-        const cw = (s.W - 2 * armW) / 2 - 0.06;
+          padded(g, m, armW, armH - foot, s.D - 0.06, sx * (s.W / 2 - armW / 2), (armH + foot) / 2, 0.03, 0.12);
+        const cw = (s.W - 2 * armW) / 2, cd = s.D - back;
         for (const sx of [-1, 1]) {
-          part(g, c.light, cw, 0.28, s.D - back - 0.16, sx * (cw / 2 + 0.03), plinth + 0.14, back / 2 + 0.06);
-          part(g, c.light, cw, seatH - 0.5, 0.22, sx * (cw / 2 + 0.03), plinth + 0.28 + (seatH - 0.5) / 2, -s.D / 2 + back + 0.11);
+          padded(g, m, cw - 0.03, 0.46, cd, sx * cw / 2, seat - 0.22, back / 2, 0.1);
+          const b = padded(g, m, cw - 0.04, s.H - seat + 0.02, 0.42, sx * cw / 2, (s.H + seat) / 2 + 0.03, -s.D / 2 + back + 0.17, 0.13);
+          b.rotation.x = -0.12;
         }
       },
 
@@ -874,7 +943,7 @@
       g.userData.kind = G.itemKind(f) === 'rug' ? 'rug' : 'furniture';
       const sideways = f.facing === 'x+' || f.facing === 'x-';
       const dims = { W: sideways ? f.d : f.w, H: f.h, D: sideways ? f.w : f.d };
-      (SHAPES[f.shape] || SHAPES.box)(g, dims, shadeMats(f.color), f);
+      (SHAPES[f.shape] || SHAPES.box)(g, dims, shadeMats(G.itemColor(f)), f);
       return g;
     }
 
@@ -883,7 +952,7 @@
       g.position.y = f.y || 0;              // shapes are built from y = 0
       g.name = f.id || f.name || 'wall-item';
       g.userData.kind = 'furniture';
-      (SHAPES[f.shape] || SHAPES.box)(g, { W: f.w, H: f.h, D: f.d }, shadeMats(f.color), f);
+      (SHAPES[f.shape] || SHAPES.box)(g, { W: f.w, H: f.h, D: f.d }, shadeMats(G.itemColor(f)), f);
       return g;
     }
 
@@ -1076,6 +1145,16 @@
     function bumpView() {
       const b = config.fixtures.find(f => f.id === 'bump-out'), cx = b.x + b.w / 2;
       standAt([cx - 0.7, 4.9, config.room.length - 1], [cx, 4.4, b.z + b.d]);
+    }
+    // Facing the sofa from across the room, wherever it stands.
+    function sofaView() {
+      const f = sofa, { width: W, length: L } = config.room;
+      const [nx, nz] = { 'x+': [1, 0], 'x-': [-1, 0], 'z+': [0, 1], 'z-': [0, -1] }[f.facing];
+      const cx = f.x + f.w / 2, cz = f.z + f.d / 2, keep = (v, max) => Math.max(0.6, Math.min(max - 0.6, v));
+      let x = keep(cx + nx * 7 - Math.abs(nz) * 1.6, W), z = keep(cz + nz * 7 + Math.abs(nx) * 1.6, L);
+      const b = config.fixtures.find(q => q.id === 'bump-out');       // not from inside the bump-out or its mirror
+      if (x > b.x - 0.4 && x < b.x + b.w + 0.4) z = Math.max(z, b.z + b.d + 1);
+      standAt([x, 5, z], [cx, 2.4, cz], 34);
     }
     // Standing in the doorway looking in.
     function doorView() {
@@ -1370,11 +1449,50 @@
     $('btn-top').addEventListener('click', () => frameCamera('top'));
     $('btn-inside').addEventListener('click', insideView);
     $('btn-bump').addEventListener('click', bumpView);
+    $('btn-sofa').addEventListener('click', () => { placeSofa(); sofaView(); });
     $('btn-door').addEventListener('click', doorView);
     $('btn-reset-layout').addEventListener('click', resetLayout);
     $('btn-rotate').addEventListener('click', rotateSelected);
     $('btn-next-wall').addEventListener('click', nextWallSelected);
     $('btn-deselect').addEventListener('click', () => select(null));
+
+    // ---------- sofa panel ----------
+    const sofa = config.furniture.find(f => f.id === 'sofa');
+    for (const fin of sofa.finishes) {
+      const b = document.createElement('button');
+      b.id = `finish-${fin.id}`;
+      b.innerHTML = `<span class="swatch" style="background:${fin.hex}"></span>${fin.name}`;
+      b.addEventListener('click', () => { sofa.finish = fin.id; placeSofa(); });
+      $('sofa-finishes').appendChild(b);
+    }
+    /*
+     * Put the sofa in the room if it is not there yet. Where it stands is tried
+     * first; if something is in the way it goes to its other spot, and the
+     * pieces that one replaces are switched off.
+     */
+    function placeSofa() {
+      if (!G.isEnabled(sofa)) {
+        let note = '';
+        sofa.enabled = true;
+        const clash = () => G.validate(config).some(i => i.includes('sofa'));
+        if (clash()) {
+          const { replaces, ...spot } = sofa.otherSpot;
+          Object.assign(sofa, spot);
+          const out = config.furniture.filter(f => replaces.includes(f.id) && G.isEnabled(f));
+          for (const f of out) f.enabled = false;
+          if (out.length) note = `Took out ${out.map(f => f.name).join(', ')} to make room. Tick it under Furniture to bring it back.`;
+        }
+        $('sofa-note').textContent = note;
+      }
+      buildRoom();
+    }
+    function refreshSofa() {
+      const on = G.isEnabled(sofa);
+      for (const fin of sofa.finishes)
+        $(`finish-${fin.id}`).setAttribute('aria-pressed', on && G.finishOf(sofa).id === fin.id);
+      if (!on) $('sofa-note').textContent = 'Not in the room yet. Pick a finish to place it.';
+      else if (/^Not in/.test($('sofa-note').textContent)) $('sofa-note').textContent = '';
+    }
 
     // ---------- paint panel ----------
     const paintRows = {};
@@ -1552,7 +1670,7 @@
       const el = document.createElement('li');
       if (!on) el.className = 'off';
       el.innerHTML = `<input type="checkbox" id="${id}"${on ? ' checked' : ''}>` +
-        `<span class="swatch" style="background:${f.color || '#888'}"></span>` +
+        `<span class="swatch" style="background:${G.itemColor(f) || '#888'}"></span>` +
         `<label for="${id}">${f.name || f.id}</label><span class="meta">${meta}</span>`;
       el.querySelector('input').addEventListener('change', (e) => {
         f.enabled = e.target.checked;
@@ -1578,6 +1696,7 @@
       for (const f of config.fixtures || []) li(lf, '#8f8a83', f.name || f.id, `${G.fmtFt(f.w)} × ${G.fmtFt(f.d)}`);
       const lu = $('legend-furniture'); lu.innerHTML = '';
       for (const f of config.furniture || []) furnitureRow(lu, f);
+      refreshSofa();
       const le = $('legend-exterior'); le.innerHTML = '';
       const ex = config.exterior;
       if (ex) {
